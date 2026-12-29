@@ -1,5 +1,6 @@
 //! Connection, Wi-Fi networks, Bluetooth.
 use crate::Post;
+use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,8 +9,14 @@ use windows::Devices::Bluetooth::*;
 use windows::Devices::Enumeration::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPKEY_Device_FriendlyName};
 use windows::Win32::Foundation::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VT_CLSID;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -27,6 +34,7 @@ pub struct Bluetooth {
     pub name: String,
     pub connected: bool,
     pub battery: Option<u8>,
+    pub container: Option<u128>,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -46,6 +54,8 @@ pub struct Net {
     /// The network that could not be joined last time.
     pub failed: Option<String>,
     pub devices: Vec<Bluetooth>,
+    /// `(device name, connecting)` while a Bluetooth audio request is in flight.
+    pub bt_busy: Option<(String, bool)>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -57,6 +67,12 @@ pub enum Cmd {
     Devices,
     WifiPower(bool),
     BluetoothPower(bool),
+    BluetoothToggle {
+        name: String,
+        container: Option<u128>,
+        connect: bool,
+    },
+    BluetoothDone(String),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
@@ -284,24 +300,124 @@ fn profile_for(ssid: &str, password: &str, auth: DOT11_AUTH_ALGORITHM, cipher: D
     Some(format!("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{s}</name><SSIDConfig><SSID><name>{s}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth_name}</authentication><encryption>{enc_name}</encryption><useOneX>false</useOneX></authEncryption>{key}</security></MSM></WLANProfile>"))
 }
 
+fn parse_guid(s: &str) -> Option<u128> {
+    let hex: String = s.chars().filter(|c| !matches!(c, '{' | '}' | '-' | ' ' | '\t' | '\r' | '\n')).collect();
+    (hex.len() == 32).then(|| u128::from_str_radix(&hex, 16).ok()).flatten()
+}
+
+fn prop_guid(v: &PROPVARIANT) -> Option<u128> {
+    unsafe {
+        if v.Anonymous.Anonymous.vt == VT_CLSID {
+            let p = v.Anonymous.Anonymous.Anonymous.puuid;
+            if !p.is_null() {
+                return Some((*p).to_u128());
+            }
+        }
+    }
+    parse_guid(&v.to_string())
+}
+
+fn ks_bt_audio(ks: &IKsControl, connect: bool) -> bool {
+    let id = if connect { KSPROPERTY_ONESHOT_RECONNECT.0 } else { KSPROPERTY_ONESHOT_DISCONNECT.0 } as u32;
+    for flag in [KSPROPERTY_TYPE_GET, KSPROPERTY_TYPE_SET] {
+        let prop = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: id, Flags: flag } } };
+        let mut returned = 0u32;
+        if unsafe { ks.KsProperty(&prop, std::mem::size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut returned) }.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn bt_audio_toggle(container: Option<u128>, name: &str, connect: bool) -> bool {
+    let run = || -> Result<bool> {
+        unsafe {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let list = en.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0))?;
+            let count = list.GetCount()?;
+            let mut matched = Vec::new();
+            let key_cid = PROPERTYKEY { fmtid: DEVPKEY_Device_ContainerId.fmtid, pid: DEVPKEY_Device_ContainerId.pid };
+            let key_name = PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid };
+            if let Some(cid) = container {
+                for i in 0..count {
+                    let dev = list.Item(i)?;
+                    if let Ok(store) = dev.OpenPropertyStore(STGM_READ) {
+                        if store.GetValue(&key_cid).ok().and_then(|v| prop_guid(&v)) == Some(cid) {
+                            matched.push(dev);
+                        }
+                    }
+                }
+            }
+            if matched.is_empty() && !name.is_empty() {
+                let needle = name.to_lowercase();
+                for i in 0..count {
+                    let dev = list.Item(i)?;
+                    if let Ok(store) = dev.OpenPropertyStore(STGM_READ) {
+                        if store.GetValue(&key_name).is_ok_and(|v| v.to_string().to_lowercase().contains(&needle)) {
+                            matched.push(dev);
+                        }
+                    }
+                }
+            }
+            let mut seen = HashSet::new();
+            let mut ok = false;
+            for dev in matched {
+                let Ok(topo): Result<IDeviceTopology> = dev.Activate(CLSCTX_ALL, None) else { continue };
+                let Ok(conns) = topo.GetConnectorCount() else { continue };
+                for k in 0..conns {
+                    let Ok(conn) = topo.GetConnector(k) else { continue };
+                    let Ok(peer) = conn.GetConnectedTo() else { continue };
+                    let Ok(part) = peer.cast::<IPart>() else { continue };
+                    let Ok(dev_topo) = part.GetTopologyObject() else { continue };
+                    let Ok(raw_id) = dev_topo.GetDeviceId() else { continue };
+                    let dev_id = crate::util::take(raw_id);
+                    if !seen.insert(dev_id.clone()) {
+                        continue;
+                    }
+                    let Ok(target) = en.GetDevice(&HSTRING::from(&dev_id)) else { continue };
+                    let Ok(ks): Result<IKsControl> = target.Activate(CLSCTX_ALL, None) else { continue };
+                    if ks_bt_audio(&ks, connect) {
+                        ok = true;
+                    }
+                }
+            }
+            Ok(ok)
+        }
+    };
+    run().unwrap_or(false)
+}
+
 fn paired() -> Vec<Bluetooth> {
     const CONNECTED: &HSTRING = h!("System.Devices.Aep.IsConnected");
+    const AEP_CONTAINER: &HSTRING = h!("System.Devices.Aep.ContainerId");
+    const DEV_CONTAINER: &HSTRING = h!("System.Devices.ContainerId");
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
     let ask = |selector: Result<HSTRING>| -> Result<Vec<Bluetooth>> {
-        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone()].into();
+        let props: windows_collections::IIterable<HSTRING> = vec![CONNECTED.clone(), AEP_CONTAINER.clone(), DEV_CONTAINER.clone()].into();
         let all = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector?, &props)?.join()?;
         Ok(all
             .into_iter()
             .filter_map(|d| {
-                let on = d.Properties().ok()?.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
-                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None })
+                let p = d.Properties().ok()?;
+                let on = p.Lookup(CONNECTED).ok().and_then(|v| v.cast::<windows::Foundation::IReference<bool>>().ok()?.Value().ok()).unwrap_or(false);
+                let container = p
+                    .Lookup(AEP_CONTAINER)
+                    .ok()
+                    .and_then(|v| v.cast::<windows::Foundation::IReference<GUID>>().ok()?.Value().ok().map(|g| g.to_u128()))
+                    .or_else(|| p.Lookup(DEV_CONTAINER).ok().and_then(|v| v.cast::<windows::Foundation::IReference<GUID>>().ok()?.Value().ok().map(|g| g.to_u128())));
+                Some(Bluetooth { name: d.Name().ok()?.to_string(), connected: on, battery: None, container })
             })
             .collect())
     };
     let mut out = ask(BluetoothDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default();
     for d in ask(BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)).unwrap_or_default() {
         match out.iter_mut().find(|o| o.name == d.name) {
-            Some(o) => o.connected |= d.connected,
+            Some(o) => {
+                o.connected |= d.connected;
+                if o.container.is_none() {
+                    o.container = d.container;
+                }
+            }
             None => out.push(d),
         }
     }
@@ -355,7 +471,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut cmd = Cmd::Refresh;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
-            let devices = matches!(cmd, Cmd::Devices);
+            let devices = matches!(cmd, Cmd::Devices | Cmd::BluetoothDone(_));
             match cmd {
                 Cmd::Scanned(until) => {
                     // An answer can arrive just after its timeout, even during another scan.
@@ -365,6 +481,21 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
+                Cmd::BluetoothToggle { name, container, connect } => {
+                    net.bt_busy = Some((name.clone(), connect));
+                    let tx_done = own.clone();
+                    crate::util::thread("bt-connect", move || {
+                        bt_audio_toggle(container, &name, connect);
+                        let _ = tx_done.send(Cmd::BluetoothDone(name));
+                        later(&tx_done, 1500, Cmd::Devices);
+                        later(&tx_done, 3500, Cmd::Devices);
+                    });
+                }
+                Cmd::BluetoothDone(name) => {
+                    if net.bt_busy.as_ref().is_some_and(|(n, _)| n == &name) {
+                        net.bt_busy = None;
+                    }
+                }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
@@ -504,5 +635,14 @@ mod tests {
         for auth in [DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA_PSK, DOT11_AUTH_ALGO_WPA3_SAE] {
             assert!(profile_for("home", "", auth, DOT11_CIPHER_ALGO_CCMP).is_none());
         }
+    }
+    #[test]
+    fn parses_container_guids() {
+        let want = Some(DEVPKEY_Device_ContainerId.fmtid.to_u128());
+        assert_eq!(parse_guid("{8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c}"), want);
+        assert_eq!(parse_guid("8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C"), want);
+        assert_eq!(parse_guid("8c7ed2063f8a4827b3abae9e1faefc6c"), want);
+        assert_eq!(parse_guid("not-a-guid"), None);
+        assert_eq!(parse_guid("{8c7ed206-3f8a-4827-b3ab}"), None);
     }
 }

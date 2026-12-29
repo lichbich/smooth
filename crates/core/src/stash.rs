@@ -196,7 +196,7 @@ fn lasting<S: Serializer>(items: &[StashItem], s: S) -> Result<S::Ok, S::Error> 
 
 impl Stash {
     /// How many are kept, not counting pinned ones: pictures, and everything else.
-    pub const PICTURES: usize = 60;
+    pub const PICTURES: usize = 25;
     pub const OTHERS: usize = 150;
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
@@ -218,6 +218,10 @@ impl Stash {
         let image = new.is_image();
         self.items.insert(0, new);
         self.trim(image)
+    }
+    /// Drop the oldest unpinned pictures beyond `PICTURES` (or `PICTURE_BYTES`).
+    pub fn trim_pictures(&mut self) -> Vec<String> {
+        self.trim(true)
     }
     /// Let go of the oldest ones of a kind while there are too many. The newest always stays.
     fn trim(&mut self, image: bool) -> Vec<String> {
@@ -328,6 +332,31 @@ mod tests {
         }
         let gone: Vec<_> = (0..Stash::PICTURES).flat_map(|i| s.push(image(i), 3, Some(SHOT))).collect();
         assert_eq!(gone, ["a.png"]);
+    }
+    #[test]
+    fn picture_limit_keeps_25_and_protects_pinned() {
+        assert_eq!(Stash::PICTURES, 25);
+        let mut s = Stash::default();
+        s.push(image(0), 1, Some(SHOT));
+        s.items[0].pinned = true;
+        for i in 1..=25 {
+            assert!(s.push(image(i), 2 + i as i64, Some(SHOT)).is_empty());
+        }
+        assert_eq!(s.items.len(), 26, "1 pinned + 25 unpinned");
+        assert_eq!(s.push(image(26), 100, Some(SHOT)), ["1.png"], "oldest unpinned is evicted");
+        assert!(s.items.iter().any(|i| i.kind == image(0) && i.pinned), "pinned picture survives");
+        assert_eq!(s.items.iter().filter(|i| !i.pinned && i.is_image()).count(), 25);
+
+        // Simulate older stash.json / unpinned older images exceeding the limit.
+        let mut old = Stash::default();
+        for i in 1..=28 {
+            old.items.push(StashItem { id: i, at: (30 - i) as i64, pinned: i == 28, kind: image(i), picture: Some(SHOT) });
+        }
+        old.next = 28;
+        assert_eq!(old.trim_pictures(), ["27.png", "26.png"]);
+        assert!(old.trim_pictures().is_empty());
+        assert!(old.items.iter().any(|i| i.kind == image(28) && i.pinned));
+        assert_eq!(old.items.iter().filter(|i| !i.pinned && i.is_image()).count(), 25);
     }
     #[test]
     fn big_pictures_make_room() {

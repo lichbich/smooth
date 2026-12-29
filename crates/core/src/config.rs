@@ -171,6 +171,8 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// 0.0 (off) – 1.0 (strong).
+    pub shadow: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
@@ -236,6 +238,7 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    pub phone: bool,
     pub focus_minutes: i64,
 }
 
@@ -326,6 +329,7 @@ impl Default for Look {
             theme: Theme::Auto,
             glass: Glass::Live,
             tint: 0.62,
+            shadow: 0.45,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
@@ -361,7 +365,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, phone: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -456,6 +460,7 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.shadow = if self.look.shadow.is_finite() { self.look.shadow.clamp(0.0, 1.0) } else { 0.45 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -554,8 +559,13 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
-        let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        let c = Config::parse("[look]\ntint = 9.0\nshadow = 5.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
+        assert_eq!((c.look.tint, c.look.shadow, c.look.accent.as_str(), c.alerts.seconds), (0.95, 1.0, "", 2));
+        assert_eq!(Config::parse("[look]\nshadow = -2.0\n").look.shadow, 0.0);
+        let mut nan = Config::default();
+        nan.look.shadow = f32::NAN;
+        nan.repair();
+        assert_eq!(nan.look.shadow, 0.45);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
 }

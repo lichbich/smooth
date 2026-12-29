@@ -227,6 +227,15 @@ impl App {
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
+            Act::PhoneRecentToggle => {
+                self.st.phone_recent_collapsed ^= true;
+                self.st.phone_expanded = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneItemExpand(i) => {
+                self.st.phone_expanded = (self.st.phone_expanded != Some(i)).then_some(i);
+                self.dirty |= topic::VIEW;
+            }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -283,6 +292,18 @@ impl App {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
+            }
+            Act::BluetoothDevice { name, container, connect } => {
+                self.st.net.bt_busy = Some((name.clone(), connect));
+                let _ = self.to.net.send(net::Cmd::BluetoothToggle { name, container, connect });
+                self.dirty |= topic::NET;
+            }
+            Act::Project(p) => {
+                self.st.projection = Some(p);
+                self.dirty |= topic::VIEW;
+                util::thread("project", move || {
+                    power::set_projection(p);
+                });
             }
             Act::Connect(ssid, ask) => {
                 if ask {

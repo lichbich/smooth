@@ -39,6 +39,49 @@ pub enum Mode {
     Balanced,
     Performance,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Projection {
+    Internal,
+    Clone,
+    Extend,
+    External,
+}
+impl Projection {
+    pub const ALL: [Projection; 4] = [Projection::Internal, Projection::Clone, Projection::Extend, Projection::External];
+}
+
+pub fn projection() -> Option<Projection> {
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut np, &mut nm) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let mut top = DISPLAYCONFIG_TOPOLOGY_ID(0);
+        if QueryDisplayConfig(QDC_DATABASE_CURRENT, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), Some(&mut top)) != ERROR_SUCCESS {
+            return None;
+        }
+        match top {
+            DISPLAYCONFIG_TOPOLOGY_INTERNAL => Some(Projection::Internal),
+            DISPLAYCONFIG_TOPOLOGY_CLONE => Some(Projection::Clone),
+            DISPLAYCONFIG_TOPOLOGY_EXTEND => Some(Projection::Extend),
+            DISPLAYCONFIG_TOPOLOGY_EXTERNAL => Some(Projection::External),
+            _ => None,
+        }
+    }
+}
+
+pub fn set_projection(p: Projection) -> bool {
+    let flag = match p {
+        Projection::Internal => SDC_TOPOLOGY_INTERNAL,
+        Projection::Clone => SDC_TOPOLOGY_CLONE,
+        Projection::Extend => SDC_TOPOLOGY_EXTEND,
+        Projection::External => SDC_TOPOLOGY_EXTERNAL,
+    };
+    unsafe { SetDisplayConfig(None, None, SDC_APPLY | flag) == ERROR_SUCCESS.0 as i32 }
+}
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const BETTER: GUID = GUID::from_u128(0x3af9b8d9_7c97_431d_ad78_34a8bfea439f);
 const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);

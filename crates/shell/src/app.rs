@@ -340,6 +340,12 @@ impl App {
         a.look();
         a.windows();
         a.build()?;
+        if !a.run.hands_off {
+            let gone = a.st.stash.trim_pictures();
+            if !gone.is_empty() {
+                a.forget_pictures(gone);
+            }
+        }
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
@@ -350,6 +356,9 @@ impl App {
         a.refresh_apps();
         a.wallpaper();
         a.power();
+        if a.st.cfg.home.phone {
+            jobs::phone(&a.link);
+        }
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
@@ -1163,6 +1172,13 @@ impl App {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
+            Msg::Phone(p) => {
+                if st.phone != p {
+                    st.phone = p;
+                    st.phone_expanded = None;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
@@ -1256,6 +1272,10 @@ impl App {
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
         };
         if same {
+            if matches!(self.panel(), Some(What::Quick(Quick::Project))) {
+                self.st.projection = power::projection();
+                self.dirty |= topic::VIEW;
+            }
             if self.gfx.recover() {
                 for s in &mut self.screens {
                     s.recover_thumbs();
@@ -1708,6 +1728,9 @@ impl App {
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                if self.st.cfg.home.phone {
+                    jobs::phone(&self.link);
+                }
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
@@ -1720,6 +1743,7 @@ impl App {
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
                     }
+                    Quick::Project => self.st.projection = power::projection(),
                     _ => {}
                 }
             }
@@ -2159,6 +2183,9 @@ impl App {
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
+        }
+        if !was.home.phone && now.home.phone {
+            jobs::phone(&self.link);
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);

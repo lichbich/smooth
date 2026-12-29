@@ -13,18 +13,68 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
-/// One window among those of an app.
+/// One window among those of an app (kept as default dragged-card size).
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+const WIN_PAD: f32 = 7.0;
+const WIN_GAP: f32 = 8.0;
+const WIN_HEAD: f32 = 26.0;
+const WIN_SHOT_H: f32 = 132.0;
+const WIN_MIN_W: f32 = 116.0;
+const WIN_MAX_W: f32 = 256.0;
+
+fn preview_shot_size(aspect: Option<f32>) -> (f32, f32) {
+    let ratio = aspect.unwrap_or(16.0 / 10.0).clamp(0.65, 2.1);
+    let mut sh = WIN_SHOT_H;
+    let mut sw = (sh * ratio).round();
+    if sw > WIN_MAX_W {
+        sw = WIN_MAX_W;
+        sh = (sw / ratio).round().clamp(88.0, WIN_SHOT_H);
+    }
+    (sw.max(WIN_MIN_W), sh)
+}
+
+fn window_aspect(hwnd: isize) -> Option<f32> {
+    smooth_platform::wins::size(hwnd).map(|(w, h)| w as f32 / h as f32)
+}
+
+fn window_layout(list: &[&Win], max_row_w: f32) -> (f32, f32, Vec<Vec<(usize, f32, f32)>>) {
+    if list.is_empty() {
+        return (WIN_MIN_W, WIN_HEAD + WIN_SHOT_H, vec![]);
+    }
+    let mut rows: Vec<Vec<(usize, f32, f32)>> = vec![];
+    let mut cur: Vec<(usize, f32, f32)> = vec![];
+    let mut cur_w = 0.0;
+    for (i, w) in list.iter().enumerate() {
+        let (sw, sh) = preview_shot_size(window_aspect(w.hwnd));
+        let card_h = WIN_HEAD + sh;
+        let next_w = if cur.is_empty() { sw } else { cur_w + WIN_GAP + sw };
+        if !cur.is_empty() && (cur.len() >= 4 || next_w > max_row_w) {
+            rows.push(cur);
+            cur = vec![(i, sw, card_h)];
+            cur_w = sw;
+        } else {
+            cur.push((i, sw, card_h));
+            cur_w = next_w;
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    let content_w = rows.iter().map(|row| row.iter().map(|c| c.1).sum::<f32>() + WIN_GAP * row.len().saturating_sub(1) as f32).fold(WIN_MIN_W, f32::max);
+    let content_h = rows.iter().map(|row| row.iter().map(|c| c.2).fold(0.0, f32::max)).sum::<f32>() + WIN_GAP * rows.len().saturating_sub(1) as f32;
+    (content_w, content_h, rows)
+}
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
-            let n = st.windows_on(id, ctx.monitor).len().max(1);
-            let cols = n.min(4) as f32;
+            let list = st.windows_on(id, ctx.monitor);
+            let (content_w, content_h, _) = window_layout(&list, (ctx.w - 24.0 - 2.0 * WIN_PAD).max(WIN_MAX_W));
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            let min_w = if keys > 0.0 { 164.0 } else { WIN_MIN_W + 2.0 * WIN_PAD };
+            ((content_w + 2.0 * WIN_PAD).max(min_w).min(ctx.w - 24.0), (content_h + 2.0 * WIN_PAD + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -60,7 +110,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
-                preview(ui, w, ui.p.area(), false, None);
+                preview(ui, w, ui.p.area().inset(WIN_PAD, WIN_PAD), false, None);
             }
             return;
         }
@@ -469,50 +519,64 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let mut area = ui.p.area();
     let player = preview_player(st, id);
     if let Some(p) = player {
-        let keys = area.cut_bottom(TRANSPORT).offset(0.0, -10.0);
+        let keys = area.cut_bottom(TRANSPORT).offset(0.0, -4.0);
         let cmd = |b| Cmd::Preview(p.key, b);
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
-    for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
-        let on = w.hwnd == st.active;
-        if on {
-            ui.p.fill(r, 15.0, c.accent.alpha(0.18));
+    let inner = area.inset(WIN_PAD, WIN_PAD);
+    let (_, content_h, rows) = window_layout(&list, inner.w.max(WIN_MAX_W));
+    let scale = if content_h > inner.h && content_h > 0.0 { inner.h / content_h } else { 1.0 };
+    let mut y = inner.y;
+    for row in rows {
+        let row_w = row.iter().map(|r| r.1).sum::<f32>() + WIN_GAP * row.len().saturating_sub(1) as f32;
+        let row_h = (row.iter().map(|r| r.2).fold(0.0, f32::max) * scale).floor();
+        let mut x = inner.cx() - row_w / 2.0;
+        for (idx, sw, _) in row {
+            let w = list[idx];
+            let r = rect(x.round(), y.round(), sw, row_h);
+            let on = w.hwnd == st.active;
+            if list.len() > 1 && on {
+                ui.p.fill(r.inset(-3.0, -3.0), 12.0, c.accent.alpha(0.18));
+            }
+            ui.spot(r, &w.title, 10.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+            preview(ui, w, r, true, player);
+            x += sw + WIN_GAP;
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
-        preview(ui, w, r, true, player);
+        y += row_h + (WIN_GAP * scale).round();
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
-    let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
-    let x = h.cut_right(26.0);
+    let mut h = rect(r.x + 3.0, r.y, (r.w - 4.0).max(0.0), WIN_HEAD);
+    let x = h.cut_right(24.0);
     if closes {
-        ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
+        ui.icon_button(x.center(22.0, 22.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
-    ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    ui.text(&w.title, h, 12.0, 500, ui.c.text);
+    let shot = rect(r.x, r.y + WIN_HEAD, r.w, r.h - WIN_HEAD);
     if shot.h <= 0.0 {
         return;
     }
-    ui.p.fill(shot, 9.0, ui.c.card);
-    if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
-        if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
-            if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
-                let side = (shot.h - 16.0).min(104.0);
-                let tint = music_color(ui.st);
-                ui.p.fill_gradient(shot, 9.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.08))], true);
-                ui.p.image(&cover.1, shot.center(side, side), 10.0, 1.0);
-                return;
+    if w.minimized {
+        ui.p.fill(shot, 9.0, ui.c.card);
+        if let Some(id) = ui.st.owner.get(&w.hwnd) {
+            if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
+                if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
+                    let side = (shot.h - 16.0).min(104.0);
+                    let tint = music_color(ui.st);
+                    ui.p.fill_gradient(shot, 9.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.08))], true);
+                    ui.p.image(&cover.1, shot.center(side, side), 10.0, 1.0);
+                } else {
+                    ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
+                }
+            } else {
+                ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
             }
         }
-        ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
     }
+    // DWM keeps the last picture of a minimized window; if it has none, the fallback above stays visible.
+    ui.out.thumbs.push((w.hwnd, shot));
 }
 
 pub fn body(ui: &mut Ui, w: &What) {
@@ -607,5 +671,41 @@ mod tests {
         st.cfg.home.media = true;
         ctx.h = 300.0;
         assert_eq!(size(&st, ctx, &what).1, 210.0);
+    }
+
+    #[test]
+    fn preview_adapts_to_window_aspect_ratio() {
+        let (w_16_9, h_16_9) = preview_shot_size(Some(16.0 / 9.0));
+        let (w_sq, h_sq) = preview_shot_size(Some(1.0));
+        let (w_tall, h_tall) = preview_shot_size(Some(0.5));
+        let (w_wide, h_wide) = preview_shot_size(Some(3.0));
+        assert!(w_16_9 > w_sq && w_sq > w_tall);
+        assert_eq!(h_16_9, WIN_SHOT_H);
+        assert_eq!(h_sq, WIN_SHOT_H);
+        assert_eq!(h_tall, WIN_SHOT_H);
+        assert_eq!(w_wide, WIN_MAX_W);
+        assert!(h_wide < WIN_SHOT_H && h_wide >= 88.0);
+    }
+
+    #[test]
+    fn minimized_preview_registers_dwm_thumbnail() {
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let mut st = example();
+        st.wins[0].minimized = true;
+        let ctx = Ctx { w: 1920.0, h: 1080.0, monitor: 1, apps: 1 };
+        let (w, h) = size(&st, ctx, &What::Windows("Player".into()));
+        let mut shown = vec![];
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+            p.inner(rect(0.0, 0.0, w, h), |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                app_windows(&mut ui, "Player");
+                shown = ui.out.thumbs.iter().map(|t| t.0).collect();
+            })
+        })
+        .unwrap();
+        assert_eq!(shown, [1]);
     }
 }

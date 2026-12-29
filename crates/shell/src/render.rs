@@ -203,6 +203,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
+        "project" => What::Quick(Quick::Project),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -592,7 +593,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery, container: None };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -605,11 +606,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         blocked: false,
         failed: Some("Harbour Guest".into()),
         devices: vec![bt("Headphones", true, Some(80)), bt("Keyboard", false, None)],
+        bt_busy: None,
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);
+    st.projection = Some(os::power::Projection::Extend);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
@@ -635,6 +638,41 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
+    st.phone = Some(smooth_core::phone::Phone {
+        name: "S21 FE".into(),
+        connected: true,
+        bluetooth: true,
+        battery: Some(88),
+        charging: false,
+        open_url: "ms-phone:".into(),
+        screen_url: "ms-phone:remoting".into(),
+        actions: vec![
+            smooth_core::phone::PhoneAction { kind: smooth_core::phone::ActionKind::Messages, url: "ms-phone:messages".into() },
+            smooth_core::phone::PhoneAction { kind: smooth_core::phone::ActionKind::Calls, url: "ms-phone:calling".into() },
+            smooth_core::phone::PhoneAction { kind: smooth_core::phone::ActionKind::Photos, url: "ms-phone:photos".into() },
+            smooth_core::phone::PhoneAction { kind: smooth_core::phone::ActionKind::Files, url: "ms-phone:filetransfer".into() },
+        ],
+        recent: vec![
+            smooth_core::phone::PhoneRecent {
+                title: "Messenger".into(),
+                time: "33s ago".into(),
+                sub: "Group chat: Are we still meeting at the coffee shop around 7 pm? Let me know if you want me to grab anything on the way there and I can bring the prints too!".into(),
+                url: "ms-phone:remoting".into(),
+            },
+            smooth_core::phone::PhoneRecent {
+                title: "Google".into(),
+                time: "21 min ago".into(),
+                sub: "17° in Hanoi · Partly cloudy · Light breeze, tap to see the full forecast for this evening".into(),
+                url: "ms-phone:remoting".into(),
+            },
+            smooth_core::phone::PhoneRecent {
+                title: "Telegram".into(),
+                time: "1 hr ago".into(),
+                sub: "Team channel: Release notes for v0.6.1 are ready for review".into(),
+                url: "ms-phone:remoting".into(),
+            },
+        ],
+    });
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),

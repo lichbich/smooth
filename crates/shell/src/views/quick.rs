@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
-use smooth_platform::power::Mode;
+use smooth_platform::power::{Mode, Projection};
 use std::rc::Rc;
 
 const W: f32 = 384.0;
@@ -58,6 +58,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
             PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
+        Quick::Project => PAD * 2.0 + 48.0 + 4.0 * 44.0 + 8.0 + 36.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
@@ -88,6 +89,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::Project => project(ui, a),
     }
 }
 
@@ -252,7 +254,7 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
             let dark = c.dark;
             Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
         }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
+        (g::SCREEN, tr("Project"), None, Act::Open(What::Quick(Quick::Project))),
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
         (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
         (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
@@ -351,6 +353,17 @@ fn power(ui: &mut Ui, mut a: Rect) {
     ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
 }
 
+fn project(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    head(ui, &mut a, tr("Project"), None);
+    for (p, label) in [(Projection::Internal, tr("PC screen only")), (Projection::Clone, tr("Duplicate")), (Projection::Extend, tr("Extend")), (Projection::External, tr("Second screen only"))] {
+        let r = a.cut_top(44.0).inset(0.0, 2.0);
+        choice(ui, r, label, st.projection == Some(p), Act::Project(p));
+    }
+    a.cut_top(8.0);
+    ui.button(a.cut_top(36.0), None, tr("Display settings"), Kind::Normal, Act::Url("ms-settings:display".into()));
+}
+
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     let c = ui.c;
     ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
@@ -411,14 +424,24 @@ pub fn body(ui: &mut Ui, q: Quick) {
         }
         Quick::Bluetooth => {
             for d in &st.net.devices {
-                let mut r = a.cut_top(48.0).inset(12.0, 2.0);
-                ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
+                let row = a.cut_top(48.0).inset(0.0, 2.0);
+                let busy = st.net.bt_busy.as_ref().filter(|(n, _)| n == &d.name).map(|(_, c)| *c);
+                let act = if busy.is_some() { Act::None } else { Act::BluetoothDevice { name: d.name.clone(), container: d.container, connect: !d.connected } };
+                ui.spot(row, &d.name, 12.0, act).role = Role::Toggle(d.connected);
+                let mut r = row.inset(12.0, 0.0);
+                ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected || busy.is_some() { c.accent } else { c.dim });
                 r.cut_left(12.0);
                 if let Some(b) = d.battery {
                     ui.right(&smooth_core::i18n::percent(b), r.cut_right(44.0), 12.5, 600, c.dim);
                 }
                 ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (status, col) = match busy {
+                    Some(true) => (tr("Connecting…"), c.accent),
+                    Some(false) => (tr("Disconnecting…"), c.accent),
+                    None if d.connected => (tr("Connected"), c.dim),
+                    None => (tr("Paired"), c.dim),
+                };
+                ui.text(status, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, col);
             }
         }
         Quick::Sound => {

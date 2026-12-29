@@ -10,7 +10,14 @@ use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
-const LIST: f32 = 186.0;
+const LIST: f32 = 372.0;
+const MIN_LIST: f32 = 120.0;
+const PHONE_W: f32 = 264.0;
+const PHONE_GAP: f32 = 16.0;
+
+fn show_phone(st: &State, ctx: Ctx) -> bool {
+    st.cfg.home.phone && st.phone.is_some() && ctx.w >= W + PHONE_GAP + PHONE_W + 24.0
+}
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -38,28 +45,61 @@ fn agenda_height(st: &State) -> f32 {
     }
 }
 
-pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+fn calendar_height(st: &State) -> f32 {
+    34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0
+}
+
+fn after_list_height(st: &State) -> f32 {
     let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
+    let mut y = 0.0;
+    let mut add = |height: f32| {
+        if y > 0.0 {
+            y += 10.0;
+        }
+        y += height;
+    };
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        add(116.0);
     }
     if h.timer {
-        y += 52.0 + 10.0;
-    }
-    if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
+        add(52.0);
     }
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        add(calendar_height(st));
     }
-    (W, y.min(ctx.h - 24.0))
+    y
+}
+
+fn list_height(st: &State, available: f32) -> f32 {
+    let after = after_list_height(st);
+    let reserve = if after > 0.0 { after + 10.0 } else { 0.0 };
+    (available - reserve).clamp(MIN_LIST, LIST)
+}
+
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let mut inner = 50.0 + 12.0;
+    let after = after_list_height(st);
+    if tab(st).is_some() {
+        inner += 36.0 + 10.0 + LIST;
+        if after > 0.0 {
+            inner += 10.0;
+        }
+    }
+    inner += after;
+    let w = if show_phone(st, ctx) { W + PHONE_GAP + PHONE_W } else { W };
+    (w, (PAD + inner + PAD).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let h = &st.cfg.home;
     let mut a = ui.p.area().inset(PAD, PAD);
+    if show_phone(st, ui.ctx) {
+        let side = a.cut_right(PHONE_W);
+        let gap = a.cut_right(PHONE_GAP);
+        ui.p.fill(rect(gap.cx() - 0.5, side.y + 4.0, 1.0, side.h - 8.0), 0.5, c.line);
+        phone(ui, side);
+    }
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
@@ -78,14 +118,6 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
-        a.cut_top(10.0);
-    }
-    if h.timer {
-        timer(ui, a.cut_top(52.0));
-        a.cut_top(10.0);
-    }
     if let Some(on) = tab(st) {
         let items: Vec<_> = tabs(st)
             .into_iter()
@@ -100,8 +132,11 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
-        a.cut_top(10.0);
+        let after = after_list_height(st);
+        let mut list = a.cut_top(list_height(st, a.h));
+        if after > 0.0 {
+            a.cut_top(10.0);
+        }
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
@@ -121,6 +156,18 @@ pub fn draw(ui: &mut Ui) {
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+        }
+    }
+    if h.media && st.track.is_some() {
+        media(ui, a.cut_top(116.0));
+        if h.timer || h.calendar {
+            a.cut_top(10.0);
+        }
+    }
+    if h.timer {
+        timer(ui, a.cut_top(52.0));
+        if h.calendar {
+            a.cut_top(10.0);
         }
     }
     if h.calendar {
@@ -428,4 +475,201 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+
+fn phone(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::phone::ActionKind;
+    let (st, c) = (ui.st, ui.c);
+    let Some(p) = &st.phone else { return };
+
+    // Device status card.
+    let head = a.cut_top(74.0);
+    ui.card(head);
+    ui.spot(head, &p.name, 14.0, Act::Url(p.open_url.clone())).tip = Some(tr("Open Phone Link").into());
+    let mut hr = head.inset(12.0, 12.0);
+    let badge = hr.cut_left(38.0).center(38.0, 38.0);
+    ui.p.circle(badge.cx(), badge.cy(), 19.0, c.accent.alpha(0.18));
+    ui.p.icon(g::PHONE, badge, 17.0, c.accent);
+    hr.cut_left(10.0);
+    ui.text(&p.name, rect(hr.x, hr.y + 4.0, hr.w, 20.0), 13.5, 600, c.text);
+    let mut status = rect(hr.x, hr.y + 28.0, hr.w, 18.0);
+    if let Some(pct) = p.battery {
+        let low = pct <= 15 && !p.charging;
+        let idx = (pct as usize + 5) / 10;
+        let glyph = if p.charging { g::CHARGING[idx.min(10)] } else { g::BATTERY[idx.min(10)] };
+        let bcol = if low { c.bad } else { c.dim };
+        ui.p.icon(glyph, status.cut_right(18.0), 14.0, bcol);
+        status.cut_right(2.0);
+        let pct_txt = smooth_core::i18n::percent(pct);
+        let pw = ui.p.measure(&pct_txt, 11.5, 600) + 4.0;
+        ui.right(&pct_txt, status.cut_right(pw), 11.5, 600, bcol);
+    }
+    if p.bluetooth {
+        status.cut_right(4.0);
+        ui.p.icon(g::BLUETOOTH, status.cut_right(13.0), 11.0, c.accent);
+    }
+    let dot = status.cut_left(10.0);
+    ui.p.circle(dot.x + 3.5, dot.cy(), 3.5, if p.connected { c.good } else { c.faint });
+    let state_txt = if p.connected { tr("Connected") } else { tr("Not connected") };
+    ui.text(state_txt, status, 11.5, 400, c.dim);
+
+    a.cut_top(10.0);
+    if !p.screen_url.is_empty() {
+        ui.button(a.cut_top(36.0), Some(g::SCREEN), tr("Open phone screen"), Kind::Primary, Act::Url(p.screen_url.clone()));
+        a.cut_top(10.0);
+    }
+
+    // 2×2 quick actions.
+    for row in p.actions.chunks(2) {
+        let cols = a.cut_top(54.0).columns(2, 8.0);
+        for (act, r) in row.iter().zip(cols) {
+            let (gl, label) = match act.kind {
+                ActionKind::Messages => (g::MESSAGE, tr("Messages")),
+                ActionKind::Calls => (g::CALL, tr("Calls")),
+                ActionKind::Photos => (g::PICTURE, tr("Photos")),
+                ActionKind::Files => (g::SHARE, tr("Send files")),
+            };
+            ui.p.fill(r, 13.0, c.card);
+            ui.p.icon(gl, rect(r.x, r.y + 8.0, r.w, 20.0), 16.0, c.text);
+            ui.center(label, rect(r.x + 4.0, r.bottom() - 23.0, r.w - 8.0, 16.0), 11.5, 400, c.dim);
+            ui.spot(r, label, 13.0, Act::Url(act.url.clone()));
+        }
+        a.cut_top(8.0);
+    }
+    a.cut_top(2.0);
+
+    // Footer button pinned to bottom.
+    let foot = a.cut_bottom(36.0);
+    ui.button(foot, Some(g::PHONE), tr("Open Phone Link"), Kind::Normal, Act::Url(p.open_url.clone()));
+    a.cut_bottom(10.0);
+
+    // Recent notifications / activity.
+    let mut rhead = a.cut_top(26.0);
+    let label = tr("Recent");
+    let hw = (ui.p.measure(label, 12.5, 600) + 26.0).min(rhead.w);
+    let mut toggle = rhead.cut_left(hw);
+    ui.spot(toggle.inset(-2.0, 0.0), label, 8.0, Act::PhoneRecentToggle).role = Role::Toggle(!st.phone_recent_collapsed);
+    ui.p.icon(if st.phone_recent_collapsed { g::RIGHT } else { g::DOWN }, toggle.cut_right(18.0), 10.0, c.dim);
+    ui.text(label, toggle.inset(2.0, 0.0), 12.5, 600, c.dim);
+    if st.phone_recent_collapsed {
+        return;
+    }
+    a.cut_top(2.0);
+    if p.recent.is_empty() {
+        ui.empty(a, g::BELL, tr("No recent activity"), "");
+    } else {
+        const COMPACT_BODY: f32 = 48.0;
+        let text_w = (a.w - 22.0).max(40.0);
+        for (i, item) in p.recent.iter().enumerate() {
+            if a.h < 42.0 {
+                break;
+            }
+            let full_h = if item.sub.is_empty() { 0.0 } else { ui.p.shared().measure(&item.sub, 11.5, 400, Some(text_w)).1.ceil() };
+            let overflow = full_h > COMPACT_BODY + 2.0;
+            let expanded = overflow && st.phone_expanded == Some(i);
+            let max_body = (a.h - 18.0 - 3.0 - 16.0 - 6.0).max(0.0);
+            let body_h = if item.sub.is_empty() {
+                0.0
+            } else if expanded {
+                full_h.min(max_body)
+            } else {
+                full_h.min(COMPACT_BODY).min(max_body)
+            };
+            let step = (18.0 + if body_h > 0.0 { 3.0 + body_h } else { 0.0 } + 16.0 + 6.0).min(a.h);
+            let r = a.cut_top(step).inset(0.0, 3.0);
+            ui.p.fill(r, 12.0, c.card);
+            let s = ui.spot(r, &format!("{}: {}", item.title, item.sub), 12.0, Act::Url(item.url.clone()));
+            s.tip = (!item.sub.is_empty()).then(|| item.sub.clone());
+            let mut inner = r.inset(11.0, 8.0);
+            let mut top = inner.cut_top(18.0);
+            if overflow {
+                let btn = top.cut_right(22.0).center(22.0, 22.0);
+                ui.icon_button(btn, if expanded { g::UP } else { g::DOWN }, &item.title, Act::PhoneItemExpand(i)).role = Role::Toggle(expanded);
+                top.cut_right(2.0);
+            }
+            if !item.time.is_empty() {
+                let tw = (ui.p.measure(&item.time, 10.5, 400) + 4.0).min(top.w * 0.55);
+                ui.right(&item.time, top.cut_right(tw), 10.5, 400, c.faint);
+                top.cut_right(6.0);
+            }
+            ui.text(&item.title, top, 12.5, 600, c.text);
+            if !item.sub.is_empty() && inner.h > 4.0 {
+                inner.cut_top(3.0);
+                ui.p.text(&item.sub, inner, smooth_compose::TextStyle { size: 11.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        State::new(Default::default(), look)
+    }
+
+    fn test_track() -> smooth_platform::media::Track {
+        smooth_platform::media::Track {
+            app: "Spotify".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            cover: None,
+            playing: true,
+            position: 10.0,
+            duration: 180.0,
+            at: std::time::Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        }
+    }
+
+    #[test]
+    fn tall_screen_uses_full_expanded_list_height() {
+        let mut st = test_state();
+        st.track = Some(test_track());
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let (w, h) = size(&st, ctx);
+        assert_eq!(w, W);
+        let available = h - 2.0 * PAD - (50.0 + 12.0) - (36.0 + 10.0);
+        assert_eq!(list_height(&st, available), LIST);
+    }
+
+    #[test]
+    fn constrained_height_shrinks_list_to_keep_sections_visible() {
+        let mut st = test_state();
+        st.track = Some(test_track());
+        st.month = true;
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 864.0 };
+        let (_, h) = size(&st, ctx);
+        assert_eq!(h, ctx.h - 24.0);
+        let available = h - 2.0 * PAD - (50.0 + 12.0) - (36.0 + 10.0);
+        let list_h = list_height(&st, available);
+        assert!(list_h >= MIN_LIST && list_h < LIST, "list_h={list_h}");
+        assert!((list_h + 10.0 + after_list_height(&st) - available).abs() < 0.01);
+    }
+
+    #[test]
+    fn size_without_calendar_or_timer_keeps_media_and_list_padding() {
+        let mut st = test_state();
+        st.cfg.home.calendar = false;
+        st.cfg.home.timer = false;
+        st.track = Some(test_track());
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let (_, h) = size(&st, ctx);
+        assert_eq!(h, PAD + 50.0 + 12.0 + 36.0 + 10.0 + LIST + 10.0 + 116.0 + PAD);
+    }
+
+    #[test]
+    fn phone_card_expands_width_only_when_available_and_fitting() {
+        let mut st = test_state();
+        st.phone = Some(smooth_core::phone::Phone { name: "S21 FE".into(), connected: true, battery: Some(85), ..Default::default() });
+        assert_eq!(size(&st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 }).0, W + PHONE_GAP + PHONE_W);
+        assert_eq!(size(&st, Ctx { apps: 0, monitor: 0, w: 640.0, h: 1080.0 }).0, W);
+        st.cfg.home.phone = false;
+        assert_eq!(size(&st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 }).0, W);
+    }
 }

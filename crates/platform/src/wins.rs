@@ -201,6 +201,26 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+/// Current (or restored, when minimized) pixel dimensions of a window.
+pub fn size(h: isize) -> Option<(i32, i32)> {
+    let w = hwnd(h);
+    unsafe {
+        if !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let r = if IsIconic(w).as_bool() {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(w, &mut p).ok()?;
+            p.rcNormalPosition
+        } else {
+            let mut r = RECT::default();
+            GetWindowRect(w, &mut r).ok()?;
+            r
+        };
+        let (dx, dy) = (r.right - r.left, r.bottom - r.top);
+        (dx > 0 && dy > 0).then_some((dx, dy))
+    }
+}
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);

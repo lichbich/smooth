@@ -55,6 +55,7 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Project,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +126,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Shadow,
     IconSize,
 }
 
@@ -195,6 +197,8 @@ pub enum Act {
     Agent(String),
     NoteDismiss(u32),
     NotesClear,
+    PhoneRecentToggle,
+    PhoneItemExpand(usize),
     CopyCode,
     Day(Date),
     Month,
@@ -207,6 +211,12 @@ pub enum Act {
     Wifi(bool),
     RefreshWifi,
     Bluetooth(bool),
+    BluetoothDevice {
+        name: String,
+        container: Option<u128>,
+        connect: bool,
+    },
+    Project(os::power::Projection),
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -381,6 +391,7 @@ pub struct State {
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
+    pub projection: Option<os::power::Projection>,
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
@@ -391,6 +402,9 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub phone: Option<smooth_core::phone::Phone>,
+    pub phone_recent_collapsed: bool,
+    pub phone_expanded: Option<usize>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -471,6 +485,7 @@ impl State {
             screens: vec![],
             mode: None,
             plans: vec![],
+            projection: None,
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
@@ -479,6 +494,9 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            phone: None,
+            phone_recent_collapsed: false,
+            phone_expanded: None,
             code: None,
             shot: None,
             volume_until: None,

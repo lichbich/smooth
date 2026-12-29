@@ -63,6 +63,8 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    /// Phone Link status from `StartMenuCompanion.json`.
+    Phone(Option<smooth_core::phone::Phone>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -402,6 +404,32 @@ pub fn agents(link: &Link) {
     thread("agents", move || {
         let rows = os::agents::root().and_then(|r| os::agents::read(&r));
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+    });
+}
+/// Reads Windows 11 Phone Link's companion JSON only when its size or modification time changed.
+pub fn phone(link: &Link) {
+    static LAST: Mutex<Option<(Option<std::time::SystemTime>, u64)>> = Mutex::new(None);
+    let link = link.clone();
+    thread("phone", move || {
+        let Some(path) = os::util::phone_companion() else {
+            let mut last = LAST.lock().unwrap();
+            if last.take().is_some() {
+                link.send(Msg::Phone(None));
+            }
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let stamp = (meta.modified().ok(), meta.len());
+        {
+            let last = LAST.lock().unwrap();
+            if *last == Some(stamp) {
+                return;
+            }
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let parsed = smooth_core::phone::parse(&text);
+        *LAST.lock().unwrap() = Some(stamp);
+        link.send(Msg::Phone(parsed));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

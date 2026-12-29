@@ -386,6 +386,13 @@ pub fn give_back() {
     }
 }
 
+/// Path to Windows 11 Phone Link's local Start menu companion JSON, when present.
+pub fn phone_companion() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    let p = std::path::PathBuf::from(base).join(r"Packages\Microsoft.YourPhone_8wekyb3d8bbwe\LocalState\StartMenu\StartMenuCompanion.json");
+    p.is_file().then_some(p)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
