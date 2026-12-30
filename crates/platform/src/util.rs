@@ -327,6 +327,125 @@ pub fn user_name() -> String {
     std::env::var("USERNAME").unwrap_or_default()
 }
 
+pub fn sam_user() -> String {
+    use windows::Win32::Security::Authentication::Identity::*;
+    unsafe {
+        let (mut b, mut n) = ([0u16; 256], 256u32);
+        if GetUserNameExW(NameSamCompatible, Some(PWSTR(b.as_mut_ptr())), &mut n) && n > 0 {
+            return text(&b);
+        }
+    }
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.is_empty() && !user.is_empty() => format!(r"{domain}\{user}"),
+        _ => user,
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn logon_task_xml(user: &str, exe: &std::path::Path) -> String {
+    let user = xml_escape(user);
+    let command = xml_escape(&exe.to_string_lossy());
+    let work_dir = exe.parent().map(|p| p.to_string_lossy()).filter(|s| !s.is_empty()).map(|s| format!("\n      <WorkingDirectory>{}</WorkingDirectory>", xml_escape(&s))).unwrap_or_default();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
+  <RegistrationInfo />\n\
+  <Triggers>\n\
+    <LogonTrigger>\n\
+      <Enabled>true</Enabled>\n\
+      <UserId>{user}</UserId>\n\
+    </LogonTrigger>\n\
+  </Triggers>\n\
+  <Principals>\n\
+    <Principal id=\"Author\">\n\
+      <UserId>{user}</UserId>\n\
+      <LogonType>InteractiveToken</LogonType>\n\
+      <RunLevel>LeastPrivilege</RunLevel>\n\
+    </Principal>\n\
+  </Principals>\n\
+  <Settings>\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n\
+    <AllowHardTerminate>false</AllowHardTerminate>\n\
+    <StartWhenAvailable>true</StartWhenAvailable>\n\
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n\
+    <AllowStartOnDemand>true</AllowStartOnDemand>\n\
+    <Enabled>true</Enabled>\n\
+    <Hidden>false</Hidden>\n\
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n\
+    <WakeToRun>false</WakeToRun>\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n\
+    <Priority>5</Priority>\n\
+  </Settings>\n\
+  <Actions Context=\"Author\">\n\
+    <Exec>\n\
+      <Command>{command}</Command>{work_dir}\n\
+    </Exec>\n\
+  </Actions>\n\
+</Task>"
+    )
+}
+
+fn with_task_folder<T>(f: impl FnOnce(&windows::Win32::System::TaskScheduler::ITaskFolder) -> Result<T>) -> Result<T> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+    use windows::Win32::System::Variant::VARIANT;
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+    let empty = VARIANT::default();
+    let root = unsafe {
+        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+        service.Connect(&empty, &empty, &empty, &empty)?;
+        service.GetFolder(&BSTR::from("\\"))?
+    };
+    f(&root)
+}
+
+pub fn logon_task_enabled(name: &str) -> bool {
+    with_task_folder(|root| unsafe { Ok(root.GetTask(&BSTR::from(name))?.Enabled()?.as_bool()) }).unwrap_or(false)
+}
+
+pub fn set_logon_task(name: &str, exe: &std::path::Path) -> Result<()> {
+    use windows::Win32::System::TaskScheduler::{TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN};
+    use windows::Win32::System::Variant::VARIANT;
+
+    let xml = logon_task_xml(&sam_user(), exe);
+    let empty = VARIANT::default();
+    with_task_folder(|root| unsafe {
+        root.RegisterTask(&BSTR::from(name), &BSTR::from(xml), TASK_CREATE_OR_UPDATE.0, &empty, &empty, TASK_LOGON_INTERACTIVE_TOKEN, &empty)?;
+        Ok(())
+    })
+}
+
+pub fn delete_logon_task(name: &str) {
+    let _ = with_task_folder(|root| unsafe { root.DeleteTask(&BSTR::from(name), 0) });
+}
+
 pub mod session {
     //! Lock, sleep, sign out, restart, shut down.
     use windows::core::*;
@@ -403,5 +522,18 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn logon_task_xml_escapes_and_sets_shell_defaults() {
+        let xml = super::logon_task_xml(r"PC\A&B<User>", std::path::Path::new(r"C:\Apps\Smooth & Co\smooth.exe"));
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<UserId>PC\\A&amp;B&lt;User&gt;</UserId>"));
+        assert!(!xml.contains("<Delay>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<Priority>5</Priority>"));
+        assert!(xml.contains(r"<Command>C:\Apps\Smooth &amp; Co\smooth.exe</Command>"));
+        assert!(xml.contains(r"<WorkingDirectory>C:\Apps\Smooth &amp; Co</WorkingDirectory>"));
     }
 }

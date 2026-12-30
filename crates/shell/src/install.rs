@@ -32,17 +32,29 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 }
 
 pub fn autostart() -> bool {
+    if util::logon_task_enabled(APP) {
+        return true;
+    }
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
-pub fn set_autostart(on: bool) -> Done {
+fn set_autostart_for(on: bool, target: &Path) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        if util::set_logon_task(APP, target).is_ok() {
+            util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+            Ok(())
+        } else {
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", target.display()))
+        }
     } else {
+        util::delete_logon_task(APP);
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
+}
+pub fn set_autostart(on: bool) -> Done {
+    set_autostart_for(on, &exe())
 }
 
 fn folder(var: &str, rest: &str) -> PathBuf {
@@ -72,6 +84,7 @@ pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("smooth.exe"));
+    let was_auto = autostart();
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
@@ -93,11 +106,11 @@ pub fn install() -> Done {
     for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
+    if was_auto {
+        // From now on Windows starts the installed copy directly at logon.
+        set_autostart_for(true, &to)?;
+    }
     if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
         Command::new(&to).spawn().map_err(wrong)?;
     }
     Ok(())

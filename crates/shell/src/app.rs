@@ -233,6 +233,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Waiting for Explorer's taskbar at early logon before creating our tray host.
+    boot_wait: Option<Instant>,
     quit: bool,
 }
 
@@ -330,6 +332,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            boot_wait: None,
             quit: false,
         };
         a.tidy();
@@ -619,7 +622,19 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover_again(),
+            Tick::Cover => {
+                if let Some(since) = self.boot_wait {
+                    if !taskbar::explorer_bars().is_empty() {
+                        self.take_over();
+                    } else if since.elapsed() < Duration::from_secs(30) {
+                        self.after(Tick::Cover, 200);
+                    } else {
+                        self.boot_wait = None;
+                    }
+                } else {
+                    taskbar::cover_again();
+                }
+            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -800,6 +815,10 @@ impl App {
                 }
             }
             Ev::Explorer => {
+                if self.boot_wait.is_some() {
+                    self.take_over();
+                    return;
+                }
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
                     taskbar::cover_again();
@@ -1351,12 +1370,19 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         if on && g.replace_taskbar {
+            if taskbar::explorer_bars().is_empty() {
+                self.boot_wait.get_or_insert_with(Instant::now);
+                self.after(Tick::Cover, 200);
+                return;
+            }
+            self.boot_wait = None;
             taskbar::hide();
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
             taskbar::finish(Duration::from_millis(300));
             tray::start(self.link.post(Msg::Tray));
         } else if on {
+            self.boot_wait = None;
             tray::stop();
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
